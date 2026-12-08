@@ -60,15 +60,53 @@ jobs:
         #
         # From Mill 0.12.6+ the assembly is no longer uploaded to
         # GitHub releases; mill-dist on Maven Central is the canonical
-        # home. The jar is the same shell-prefixed self-executable, so
-        # it installs onto PATH unchanged. Downloading from the old
-        # GitHub releases URL is what silently broke this workflow for
-        # nine weeks after .mill-version moved to 0.12.11 (last green
-        # run 2026-05-19, first 404 on 2026-05-25).
+        # home. Downloading from the old GitHub releases URL is what
+        # silently broke this workflow for nine weeks after
+        # .mill-version moved to 0.12.11 (last green run 2026-05-19,
+        # first 404 on 2026-05-25).
+        #
+        # TWO ARTEFACT SHAPES, and they do not overlap. mill-dist stopped
+        # publishing a plain `.jar` after 0.12.11 and publishes a shell
+        # launcher instead. Measured against Maven Central:
+        #
+        #   version   mill-dist-<v>.jar   mill-dist-<v>-mill.sh
+        #   0.12.11   200                 404
+        #   0.12.17   404                 200
+        #   1.4.1     404                 200
+        #
+        # So the single-URL version of this step worked at exactly the
+        # version pinned today and at no later one: the next Mill bump
+        # would have reproduced the same 404 this comment is about.
+        #
+        # The success test is `[ -s ]`, NOT curl's exit code, and that is
+        # not belt-and-braces. With `--retry` present, curl exits 0 on a
+        # 404 -- measured with curl 8.14.1:
+        #
+        #   curl -fsL --retry 2 -o out <404-url>   -> exit 0, no file
+        #   curl -fsL           -o out <404-url>   -> exit 22
+        #
+        # which is also why the previous single-URL step could not have
+        # reported a missing artefact honestly: it would have gone on to
+        # fail at `chmod` on a file that was never written. Checking the
+        # file makes the choice correct whatever curl decides to return.
         run: |
-          set -euo pipefail
+          set -uo pipefail
           MILL_VERSION=$(tr -d '[:space:]' < .mill-version)
-          curl -fL --retry 3 -o /tmp/mill "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}.jar"
+          BASE="https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}"
+          LAUNCHER="${BASE}/mill-dist-${MILL_VERSION}-mill.sh"
+          ASSEMBLY="${BASE}/mill-dist-${MILL_VERSION}.jar"
+          fetch() {
+            curl -fsSL --retry 3 --max-time 300 -o /tmp/mill "$1" || true
+            [ -s /tmp/mill ]
+          }
+          if fetch "$LAUNCHER"; then
+            echo "installed Mill ${MILL_VERSION} from the shell launcher"
+          elif fetch "$ASSEMBLY"; then
+            echo "installed Mill ${MILL_VERSION} from the assembly jar"
+          else
+            echo "::error::no mill-dist artefact for ${MILL_VERSION} -- tried ${LAUNCHER} and ${ASSEMBLY}"
+            exit 1
+          fi
           chmod +x /tmp/mill
           sudo install -m 0755 /tmp/mill /usr/local/bin/mill
           mill --version
